@@ -13,12 +13,13 @@ const fetchFile = async (url) => {
     return response;
 };
 
-const makeProxyFileDownload = async ({ fileUrl }) => {
-    const response = await fetchFile(fileUrl);
-    const name = decodeURIComponent(getPathComponents(new URL(fileUrl)).pop());
+const makeProxyFileDownload = async ({ fileNode }) => {
+    const response = await fetchFile(fileNode.url);
+    const name = decodeURIComponent(getPathComponents(new URL(fileNode.url)).pop());
 
     return new Response(response.body, {
         headers: {
+            "Content-Length": String(fileNode.size),
             "Content-Type": response.headers.get("Content-Type") ?? "application/octet-stream",
             "Content-Disposition": createAttachment(name),
         },
@@ -26,19 +27,31 @@ const makeProxyFileDownload = async ({ fileUrl }) => {
 };
 
 const makeDirectoryDownload = ({ collectionName, root }) => {
-    async function* files(root, prefix = "") {
-        for (const [component, node] of root) {
-            const name = prefix + decodeURIComponent(component);
+    const listFiles = () => (function* listFiles(root, prefix) {
+        for (const [pathComponent, node] of root) {
+            const name = prefix + decodeURIComponent(pathComponent);
 
             if (node.type == "file") {
-                yield { name, input: await fetchFile(node.url) };
+                yield { name, node };
             } else if (node.type == "directory") {
-                yield* files(node.root, name + "/");
+                yield* listFiles(node.root, name + "/");
             }
         }
-    }
+    })(root, "");
 
-    const response = downloadZip(files(root));
+    const transferFiles = async function*() {
+        for (const { name, node } of listFiles()) {
+            yield { name, input: await fetchFile(node.url) };
+        }
+    };
+
+    const listFileSizes = function*() {
+        for (const { name, node } of listFiles()) {
+            yield { name, size: node.size };
+        }
+    };
+
+    const response = downloadZip(transferFiles(), { metadata: listFileSizes() });
     response.headers.set(
         "Content-Disposition",
         createAttachment(collectionName + ".zip"),
@@ -52,7 +65,7 @@ const makeDirectoryListing = ({ collectionName, root }) =>
         <meta charset="utf-8">
         <title>${collectionName}</title>
         <h1>${collectionName}</h1>
-        <a href="?zip">Download as ZIP</a>
+        <a href="?zip">Download as ZIP</a><br>
         <a href="../">Go up</a>
         <hr>
         <ul>
@@ -72,7 +85,7 @@ const makeDirectoryListing = ({ collectionName, root }) =>
         headers: { "Content-Type": "text/html; charset=utf-8" },
     });
 
-const makeUrlTree = ({ rootName, urls }) => {
+const makeUrlTree = ({ rootName, files }) => {
     const getFirstUrl = (node) => {
         while (node.type == "directory") {
             node = node.root.values().next().value;
@@ -80,7 +93,7 @@ const makeUrlTree = ({ rootName, urls }) => {
         return node.url;
     };
     const root = new Map();
-    for (const url of urls) {
+    for (const { url, size } of files) {
         const pathComponents = getPathComponents(new URL(url));
         const lastPathComponent = pathComponents.pop();
         if (lastPathComponent != undefined) {
@@ -95,7 +108,7 @@ const makeUrlTree = ({ rootName, urls }) => {
             }
             const existingNode = curRoot.get(lastPathComponent);
             if (existingNode != undefined) return { type: "collision_error", collidingUrls: [getFirstUrl(existingNode), url] };
-            curRoot.set(lastPathComponent, { type: "file", url });
+            curRoot.set(lastPathComponent, { type: "file", url, size });
         }
     }
     return {
@@ -121,9 +134,14 @@ const makeUrlTree = ({ rootName, urls }) => {
 };
 
 {
+    const parseFileLines = (lines) => lines.map(line => {
+        const match = line.match(/^([0-9]+)\t(.+)$/);
+        if (match == null) throw new Error(`Incorrect line: not in "file_size_bytes\\tfile_url" format: ${line}`);
+        return { size: parseInt(match[1]), url: match[2] };
+    });
     const treeMakingResult = makeUrlTree({
         rootName: Deno.readTextFileSync("root_name.txt").trim(),
-        urls: Deno.readTextFileSync("urls.txt").match(/[^\r\n]+/g) || [],
+        files: parseFileLines(Deno.readTextFileSync("files.txt").match(/[^\r\n]+/g) || []),
     });
     if (treeMakingResult.type == "collision_error") {
         throw new Error(`Some urls collide: ${treeMakingResult.collidingUrls}`);
@@ -138,7 +156,7 @@ const makeUrlTree = ({ rootName, urls }) => {
                 const node = searchResult.node;
                 const name = searchResult.name;
                 if (node.type == "file") {
-                    return makeProxyFileDownload({ fileUrl: node.url });
+                    return makeProxyFileDownload({ fileNode: node });
                 } else if (node.type == "directory") {
                     if (!url.pathname.endsWith("/")) {
                         url.pathname += "/";
