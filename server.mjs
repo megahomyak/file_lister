@@ -154,7 +154,7 @@ const makeUrlTree = ({ rootName, files }) => {
         throw new Error(`Some urls collide: ${treeMakingResult.collidingUrls}`);
     } else if (treeMakingResult.type == "success") {
         const tree = treeMakingResult.tree;
-        Deno.serve(request => {
+        Deno.serve({ port: 80 }, request => {
             const url = new URL(request.url);
             const searchResult = tree.get(getPathComponents(url));
             if (searchResult.type == "not_found") {
