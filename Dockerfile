@@ -3,7 +3,7 @@ FROM denoland/deno:bin-2.9.8
 WORKDIR /app/state
 
 COPY server.mjs /app/server.mjs
-RUN deno cache /app/server.mjs
+RUN ["deno", "cache", "/app/server.mjs"]
 
 EXPOSE 8000
 
