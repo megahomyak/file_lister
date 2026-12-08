@@ -1,0 +1,155 @@
+import { downloadZip } from "npm:client-zip@2.6.0";
+import { html } from "jsr:@hono/hono@4.13.23/html";
+import { create as createAttachment } from "npm:content-disposition@3.1.0";
+
+const getPathComponents = (url) => url.pathname.split("/").filter(Boolean);
+
+const fetchFile = async (url) => {
+    const response = await fetch(url);
+    if (!response.ok) {
+        await response.body?.cancel();
+        throw new Error(`Failed to fetch ${url}: ${response.status}`);
+    }
+    return response;
+};
+
+const makeProxyFileDownload = async ({ fileUrl }) => {
+    const response = await fetchFile(fileUrl);
+    const name = decodeURIComponent(getPathComponents(new URL(fileUrl)).pop());
+
+    return new Response(response.body, {
+        headers: {
+            "Content-Type": response.headers.get("Content-Type") ?? "application/octet-stream",
+            "Content-Disposition": createAttachment(name),
+        },
+    });
+};
+
+const makeDirectoryDownload = ({ collectionName, root }) => {
+    async function* files(root, prefix = "") {
+        for (const [component, node] of root) {
+            const name = prefix + decodeURIComponent(component);
+
+            if (node.type == "file") {
+                yield { name, input: await fetchFile(node.url) };
+            } else if (node.type == "directory") {
+                yield* files(node.root, name + "/");
+            }
+        }
+    }
+
+    const response = downloadZip(files(root));
+    response.headers.set(
+        "Content-Disposition",
+        createAttachment(collectionName + ".zip"),
+    );
+    return response;
+};
+
+const makeDirectoryListing = ({ collectionName, root }) =>
+    new Response(String(html`
+        <!DOCTYPE html>
+        <meta charset="utf-8">
+        <title>${collectionName}</title>
+        <h1>${collectionName}</h1>
+        <a href="?zip">Download as ZIP</a>
+        <a href="../">Go up</a>
+        <hr>
+        <ul>
+            ${[...root].map(([component, node]) => {
+                const suffix = node.type == "directory" ? "/" : "";
+                return html`
+                    <li>
+                        <a href="./${component}${suffix}">
+                            ${decodeURIComponent(component)}${suffix}
+                        </a>
+                    </li>
+                `;
+            })}
+        </ul>
+        <hr>
+    `), {
+        headers: { "Content-Type": "text/html; charset=utf-8" },
+    });
+
+const makeUrlTree = ({ rootName, urls }) => {
+    const getFirstUrl = (node) => {
+        while (node.type == "directory") {
+            node = node.root.values().next().value;
+        }
+        return node.url;
+    };
+    const root = new Map();
+    for (const url of urls) {
+        const pathComponents = getPathComponents(new URL(url));
+        const lastPathComponent = pathComponents.pop();
+        if (lastPathComponent != undefined) {
+            let curRoot = root;
+            for (const pathComponent of pathComponents) {
+                const node = curRoot.getOrInsertComputed(pathComponent, () => ({ type: "directory", root: new Map() }));
+                if (node.type == "file") {
+                    return { type: "collision_error", collidingUrls: [node.url, url] };
+                } else if (node.type == "directory") {
+                    curRoot = node.root;
+                }
+            }
+            const existingNode = curRoot.get(lastPathComponent);
+            if (existingNode != undefined) return { type: "collision_error", collidingUrls: [getFirstUrl(existingNode), url] };
+            curRoot.set(lastPathComponent, { type: "file", url });
+        }
+    }
+    return {
+        type: "success",
+        tree: {
+            get: (pathComponents) => {
+                let curNode = { type: "directory", root };
+                let name = null;
+                for (const pathComponent of pathComponents) {
+                    if (curNode.type == "directory") {
+                        const nextNode = curNode.root.get(pathComponent);
+                        if (nextNode == undefined) return { type: "not_found" };
+                        else curNode = nextNode;
+                    } else if (curNode.type == "file") {
+                        return { type: "not_found" };
+                    }
+                    name = pathComponent;
+                }
+                return { type: "found", node: curNode, name: name == null ? rootName : decodeURIComponent(name) };
+            },
+        },
+    };
+};
+
+{
+    const treeMakingResult = makeUrlTree({
+        rootName: Deno.readTextFileSync("root_name.txt").trim(),
+        urls: Deno.readTextFileSync("urls.txt").match(/[^\r\n]+/g) || [],
+    });
+    if (treeMakingResult.type == "collision_error") {
+        throw new Error(`Some urls collide: ${treeMakingResult.collidingUrls}`);
+    } else if (treeMakingResult.type == "success") {
+        const tree = treeMakingResult.tree;
+        Deno.serve(request => {
+            const url = new URL(request.url);
+            const searchResult = tree.get(getPathComponents(url));
+            if (searchResult.type == "not_found") {
+                return new Response("Not found", { status: 404 });
+            } else if (searchResult.type == "found") {
+                const node = searchResult.node;
+                const name = searchResult.name;
+                if (node.type == "file") {
+                    return makeProxyFileDownload({ fileUrl: node.url });
+                } else if (node.type == "directory") {
+                    if (!url.pathname.endsWith("/")) {
+                        url.pathname += "/";
+                        return Response.redirect(url.href);
+                    } else if (url.searchParams.has("zip")) {
+                        return makeDirectoryDownload({ collectionName: name, root: node.root });
+                    } else {
+                        return makeDirectoryListing({ collectionName: name, root: node.root });
+                    }
+                }
+            }
+        });
+    }
+}
