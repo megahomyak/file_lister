@@ -7,6 +7,4 @@ RUN deno cache server.mjs
 
 EXPOSE 8000
 
-USER deno
-
 CMD ["run", "--cached-only", "--allow-all", "/app/server.mjs"]
