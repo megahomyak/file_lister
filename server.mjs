@@ -62,8 +62,13 @@ const makeDirectoryDownload = ({ collectionName, root }) => {
 const makeDirectoryListing = ({ collectionName, root }) =>
     new Response(String(html`
         <!DOCTYPE html>
+        <html>
+        <head>
         <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
         <title>${collectionName}</title>
+        </head>
+        <body>
         <h1>${collectionName}</h1>
         <a href="?zip">Download as ZIP</a><br>
         <a href="../">Go up</a>
@@ -81,6 +86,8 @@ const makeDirectoryListing = ({ collectionName, root }) =>
             })}
         </ul>
         <hr>
+        </body>
+        </html>
     `), {
         headers: { "Content-Type": "text/html; charset=utf-8" },
     });
