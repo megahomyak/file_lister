@@ -1,14 +1,12 @@
 FROM denoland/deno:bin-2.9.8
 
-WORKDIR /app
+WORKDIR /app/state
 
-COPY server.mjs .
+COPY server.mjs /app/server.mjs
 RUN deno cache server.mjs
-
-COPY files.txt root_name.txt ./
 
 EXPOSE 8000
 
 USER deno
 
-CMD ["run", "--cached-only", "--allow-all", "server.mjs"]
+CMD ["run", "--cached-only", "--allow-all", "/app/server.mjs"]
